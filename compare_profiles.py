@@ -27,8 +27,12 @@ df_h = preprocess_input(healthy)
 df_m = preprocess_input(moderate)
 
 explainer = shap.TreeExplainer(model)
-shap_h = explainer(df_h).values[0, :, 1]
-shap_m = explainer(df_m).values[0, :, 1]
+def _shap(df):
+    v = explainer(df).values
+    return v[0, :, 1] if v.ndim == 3 else v[0]   # Random Forest: 3-D, XGBoost: 2-D
+
+shap_h = _shap(df_h)
+shap_m = _shap(df_m)
 
 feature_names = model.feature_names_in_
 

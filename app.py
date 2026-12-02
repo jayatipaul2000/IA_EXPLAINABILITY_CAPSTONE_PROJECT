@@ -3,7 +3,8 @@ import time
 import pandas as pd
 import plotly.graph_objects as go
 from tools import predict_heart_risk, explain_prediction
-from agent import get_refined_prediction
+from agent import get_refined_prediction, get_llm_explanation
+from heart_agent import ask_heart_agent
 import re
 
 # -------------------------------
@@ -52,7 +53,7 @@ def show_shap_chart(explanation):
     feature_map = {
         "age": "Age", "sex": "Gender", "cp": "Chest Pain Type",
         "trestbps": "Resting BP", "chol": "Cholesterol", "fbs": "Fasting Blood Sugar",
-        "restecg": "Resting ECG", "thalachh": "Max Heart Rate", "exang": "Exercise Angina",
+        "restecg": "Resting ECG", "thalachh": "Max Heart Rate", "thalch": "Max Heart Rate", "exang": "Exercise Angina",
         "oldpeak": "ST Depression", "slope": "ST Slope", "ca": "Major Vessels", "thal": "Thalassemia"
     }
     features = [feature_map.get(x[0], x[0]) for x in explanation]
@@ -64,7 +65,7 @@ def show_shap_chart(explanation):
         text=[f"{'+' if v > 0 else ''}{v:.2f}" for v in values], textposition='auto',
     ))
     fig.update_layout(
-        title="Impact on Prediction",
+        title="Impact on Prediction (SHAP, log-odds)",
         margin=dict(l=20, r=20, t=40, b=20), height=350,
         yaxis=dict(autorange="reversed")
     )
@@ -74,7 +75,7 @@ def generate_detailed_explanation(explanation, percentage):
     feature_map = {
         "age": "Age", "sex": "Gender", "cp": "Chest Pain Type",
         "trestbps": "Resting BP", "chol": "Cholesterol", "fbs": "Fasting Sugar",
-        "restecg": "Resting ECG", "thalachh": "Max Heart Rate", "exang": "Exercise Angina",
+        "restecg": "Resting ECG", "thalachh": "Max Heart Rate", "thalch": "Max Heart Rate", "exang": "Exercise Angina",
         "oldpeak": "ST Depression", "slope": "ST Slope", "ca": "Major Vessels", "thal": "Thalassemia"
     }
 
@@ -138,6 +139,7 @@ st.markdown("---")
 
 if 'prediction_done' not in st.session_state:
     st.session_state.prediction_done = False
+    st.session_state.patient_data = {}
 
 if predict_btn:
     patient = {
@@ -149,6 +151,7 @@ if predict_btn:
     
     with st.spinner("🔄 Analyzing clinical data..."):
         prob = predict_heart_risk(patient)
+        st.session_state.patient_data = patient
         st.session_state.initial_prob = prob
         st.session_state.explanation = explain_prediction(patient)
         st.session_state.prediction_done = True
@@ -161,6 +164,15 @@ if st.session_state.prediction_done:
         st.plotly_chart(show_gauge(initial_percentage, "Model Prediction"), use_container_width=True)
     with c2:
         st.plotly_chart(show_shap_chart(st.session_state.explanation), use_container_width=True)
+
+    st.divider()
+    tab1, tab2 = st.tabs(["🧠 AI Narrative (Ollama)", "🔬 Static Clinical Info"])
+    with tab1:
+        with st.spinner("🤖 Ollama is generating narrative..."):
+            llm_narrative = get_llm_explanation(initial_percentage, st.session_state.explanation, st.session_state.patient_data)
+            st.markdown(llm_narrative)
+    with tab2:
+        st.markdown(generate_detailed_explanation(st.session_state.explanation, initial_percentage))
 
     st.markdown("---")
     
@@ -194,12 +206,16 @@ if st.session_state.prediction_done:
                 justification = refined_response.split("JUSTIFICATION:")[1] if "JUSTIFICATION:" in refined_response else refined_response
                 st.write(justification)
             st.markdown("</div>", unsafe_allow_html=True)
-    
-    st.divider()
-    tab1, tab2 = st.tabs(["🧠 AI Narrative", "🔬 Model Info"])
-    with tab1:
-        st.markdown(generate_detailed_explanation(st.session_state.explanation, initial_percentage))
-    with tab2:
-        st.write("Model: Balanced Random Forest | Dataset: High-Integrity UCI Clinical Set | Accuracy: 82.6%")
+
+    # AGENT SECTION: ask questions; the agent picks a tool to answer
+    st.markdown("---")
+    st.subheader("🤖 Ask the AI Agent")
+    agent_q = st.text_input("Ask about this patient:",
+                            placeholder="e.g. Why is my risk high?  /  Is my cholesterol normal?")
+    if st.button("Ask Agent") and agent_q:
+        with st.spinner("🤖 Agent is thinking..."):
+            answer, used = ask_heart_agent(agent_q, st.session_state.patient_data)
+        st.write(answer)
+        st.caption(f"Tools used: {', '.join(used) if used else 'none'}")
 else:
     st.info("Input clinical data in the sidebar and click 'Run AI Analysis' to start.")

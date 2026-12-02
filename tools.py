@@ -20,42 +20,56 @@ def safe_parse_input(data):
 # -------------------------------
 # Load Reliable Clinical Model
 # -------------------------------
-model = joblib.load("models/rf_model_clinical.pkl")
+model = joblib.load("models/xgb_model_clinical.pkl")      # XGBoost (train_xgboost_clinical.py)
 feature_names = joblib.load("models/clinical_features.pkl")
 explainer = shap.TreeExplainer(model)
 
+# Same text -> number codes as in training (train_xgboost_clinical.py)
+CP_MAP = {"typical angina": 0, "atypical angina": 1, "non-anginal": 2, "asymptomatic": 3}
+RESTECG_MAP = {"normal": 0, "st-t abnormality": 1, "lv hypertrophy": 2}
+SLOPE_MAP = {"upsloping": 0, "flat": 1, "downsloping": 2}
+THAL_MAP = {"normal": 1, "fixed defect": 2, "reversable defect": 3}
+
+
+def _to_binary(value):
+    """True/'TRUE'/'Yes'/1 -> 1, everything else -> 0."""
+    if isinstance(value, str):
+        return 1 if value.strip().lower() in ("true", "yes", "1") else 0
+    return 1 if bool(value) else 0
+
+
+def _lookup(mapping, value, default):
+    """Case-insensitive text -> code lookup with a training-time default."""
+    return mapping.get(str(value).strip().lower(), default)
+
+
 def preprocess_input(data_dict):
-    df = pd.DataFrame([data_dict])
-    
-    # Map Gender
-    df['sex'] = 1 if str(df.get('Gender', 'Male')).capitalize() == 'Male' else 0
-    
-    # Map Categorical
-    cp_map = {"typical angina": 0, "atypical angina": 1, "non-anginal": 2, "asymptomatic": 3}
-    df['cp'] = df['cp'].map(cp_map).fillna(0) if 'cp' in df.columns else 0
+    """Turn one patient's form values into the 13 numeric features, in training order.
 
-    restecg_map = {"normal": 0, "st-t abnormality": 1, "lv hypertrophy": 2}
-    df['restecg'] = df['restecg'].map(restecg_map).fillna(0) if 'restecg' in df.columns else 0
-
-    slope_map = {"upsloping": 0, "flat": 1, "downsloping": 2}
-    df['slope'] = df['slope'].map(slope_map).fillna(1) if 'slope' in df.columns else 1
-
-    thal_map = {"normal": 1, "fixed defect": 2, "reversable defect": 3}
-    df['thal'] = df['thal'].map(thal_map).fillna(2) if 'thal' in df.columns else 2
-
-    # Map Binary
-    binary_map = {'TRUE': 1, 'FALSE': 0, 'Yes': 1, 'No': 0, True: 1, False: 0, 1: 1, 0: 0}
-    df['fbs'] = binary_map.get(str(df.get('fbs', False)).upper(), 0)
-    df['exang'] = binary_map.get(str(df.get('exang', False)).upper(), 0)
-
-    # Rename age if needed
-    if 'Age' in df.columns: df['age'] = df['Age']
-
-    # Ensure all required features are present and numeric
+    Reads single values from the dict (not from a DataFrame column), so Gender,
+    fbs and exang are converted correctly. Accepts 'thalachh' or 'thalch' for
+    max heart rate (the app sends 'thalachh', the model was trained on 'thalch').
+    """
+    d = dict(data_dict)
+    gender = d.get("Gender", d.get("sex", "Male"))
+    row = {
+        "age": d.get("age", d.get("Age", 0)),
+        "sex": 1 if str(gender).strip().lower() in ("male", "1") else 0,
+        "cp": _lookup(CP_MAP, d.get("cp"), 0),
+        "trestbps": d.get("trestbps", 0),
+        "chol": d.get("chol", 0),
+        "fbs": _to_binary(d.get("fbs", False)),
+        "restecg": _lookup(RESTECG_MAP, d.get("restecg"), 0),
+        "thalch": d.get("thalch", d.get("thalachh", 0)),
+        "exang": _to_binary(d.get("exang", False)),
+        "oldpeak": d.get("oldpeak", 0),
+        "slope": _lookup(SLOPE_MAP, d.get("slope"), 1),
+        "ca": d.get("ca", 0),
+        "thal": _lookup(THAL_MAP, d.get("thal"), 2),
+    }
+    df = pd.DataFrame([row])
     for col in feature_names:
-        if col not in df.columns: df[col] = 0
         df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
-
     return df[feature_names]
 
 def predict_heart_risk(data_dict):
